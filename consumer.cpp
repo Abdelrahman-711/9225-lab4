@@ -31,6 +31,24 @@ struct PriceItem {
     double price;
 };
 
+struct CommodityInfo {
+    string name;
+    double currentPrice;
+    double averagePrice;
+    double readings[5];
+    int readingCount;
+    int nextReading;
+};
+
+int find_commodity(CommodityInfo commodities[], const string &name) {
+    for (int i = 0; i < 11; i++) {
+        if (commodities[i].name == name) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 int main(int argc, char *argv[]) {
     if (argc != 2) {
         cerr << "Usage: ./consumer BUFFER_SIZE\n";
@@ -67,6 +85,8 @@ int main(int argc, char *argv[]) {
     }
 
     SharedData *shared = (SharedData *)memory;
+    PriceItem *buffer = (PriceItem *)((char *)memory + sizeof(SharedData));
+
     shared->in = 0;
     shared->out = 0;
     shared->size = n;
@@ -90,18 +110,56 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    cout << "Shared memory and semaphores created successfully.\n";
+    CommodityInfo commodities[11];
+    const char *names[11] = {
+        "ALUMINIUM", "COPPER", "COTTON", "CRUDEOIL", "GOLD",
+        "LEAD", "MENTHAOIL", "NATURALGAS", "NICKEL", "SILVER", "ZINC"
+    };
 
-    sem_close(mutex);
-    sem_close(empty);
-    sem_close(full);
-    munmap(memory, memory_size);
-    close(fd);
+    for (int i = 0; i < 11; i++) {
+        commodities[i].name = names[i];
+        commodities[i].currentPrice = 0.0;
+        commodities[i].averagePrice = 0.0;
+        commodities[i].readingCount = 0;
+        commodities[i].nextReading = 0;
 
-    sem_unlink(MUTEX_NAME);
-    sem_unlink(EMPTY_NAME);
-    sem_unlink(FULL_NAME);
-    shm_unlink(SHM_NAME);
+        for (int j = 0; j < 5; j++) {
+            commodities[i].readings[j] = 0.0;
+        }
+    }
+
+    while (true) {
+        sem_wait(full);
+        sem_wait(mutex);
+
+        PriceItem item = buffer[shared->out];
+        shared->out = (shared->out + 1) % shared->size;
+
+        sem_post(mutex);
+        sem_post(empty);
+
+        int index = find_commodity(commodities, item.name);
+        if (index != -1) {
+            CommodityInfo &c = commodities[index];
+
+            c.currentPrice = item.price;
+            c.readings[c.nextReading] = item.price;
+            c.nextReading = (c.nextReading + 1) % 5;
+
+            if (c.readingCount < 5) {
+                c.readingCount++;
+            }
+
+            double total = 0.0;
+            for (int i = 0; i < c.readingCount; i++) {
+                total += c.readings[i];
+            }
+            c.averagePrice = total / c.readingCount;
+
+            printf("%-12s | Price: %7.2lf | Avg: %7.2lf\n",
+                   c.name.c_str(), c.currentPrice, c.averagePrice);
+        }
+    }
 
     return 0;
 }
