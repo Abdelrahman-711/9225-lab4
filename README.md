@@ -1,6 +1,3 @@
-Here’s a simple GitHub-ready `README.md`:
-
-```md
 # Lab 4 - Producer Consumer
 
 A simple C++ implementation of the **Producer-Consumer problem** using POSIX Interprocess Communication (IPC).
