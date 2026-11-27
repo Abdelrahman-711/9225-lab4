@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <cerrno>
+#include <csignal>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -14,6 +16,7 @@
 
 using namespace std;
 
+// has to match producer.cpp
 const char *SHM_NAME = "/lab4_prices";
 const char *MUTEX_NAME = "/lab4_mutex";
 const char *EMPTY_NAME = "/lab4_empty";
@@ -42,6 +45,12 @@ struct CommodityInfo {
     int nextReading;
 };
 
+volatile sig_atomic_t keepRunning = 1;
+
+void stop_program(int) {
+    keepRunning = 0;
+}
+
 int find_commodity(CommodityInfo commodities[], const string &name) {
     for (int i = 0; i < 11; i++) {
         if (commodities[i].name == name) {
@@ -59,6 +68,7 @@ const char *get_arrow(double current, double previous, bool has_previous) {
 }
 
 void show_dashboard(CommodityInfo commodities[]) {
+    // clear screen
     printf("\033[1;1H\033[2J");
 
     printf("+--------------+------------------+------------------+\n");
@@ -103,6 +113,12 @@ int main(int argc, char *argv[]) {
         cerr << "BUFFER_SIZE must be greater than zero.\n";
         return 1;
     }
+
+    // clear out anything left over from an old run
+    shm_unlink(SHM_NAME);
+    sem_unlink(MUTEX_NAME);
+    sem_unlink(EMPTY_NAME);
+    sem_unlink(FULL_NAME);
 
     size_t memory_size = sizeof(SharedData) + n * sizeof(PriceItem);
 
@@ -173,11 +189,29 @@ int main(int argc, char *argv[]) {
         }
     }
 
+    // let ctrl+c break out of sem_wait cleanly
+    struct sigaction action;
+    action.sa_handler = stop_program;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+
     show_dashboard(commodities);
 
-    while (true) {
-        sem_wait(full);
-        sem_wait(mutex);
+    while (keepRunning) {
+        if (sem_wait(full) == -1) {
+            if (errno == EINTR) continue;
+            perror("sem_wait full");
+            break;
+        }
+
+        if (sem_wait(mutex) == -1) {
+            sem_post(full);
+            if (errno == EINTR) continue;
+            perror("sem_wait mutex");
+            break;
+        }
 
         PriceItem item = buffer[shared->out];
         shared->out = (shared->out + 1) % shared->size;
@@ -192,6 +226,7 @@ int main(int argc, char *argv[]) {
             c.previousPrice = c.currentPrice;
             c.previousAverage = c.averagePrice;
 
+            // keep the last 5 readings around for the rolling average
             c.currentPrice = item.price;
             c.readings[c.nextReading] = item.price;
             c.nextReading = (c.nextReading + 1) % 5;
@@ -209,6 +244,18 @@ int main(int argc, char *argv[]) {
             show_dashboard(commodities);
         }
     }
+
+    // cleanup
+    sem_close(mutex);
+    sem_close(empty);
+    sem_close(full);
+    munmap(memory, memory_size);
+    close(fd);
+
+    sem_unlink(MUTEX_NAME);
+    sem_unlink(EMPTY_NAME);
+    sem_unlink(FULL_NAME);
+    shm_unlink(SHM_NAME);
 
     return 0;
 }
