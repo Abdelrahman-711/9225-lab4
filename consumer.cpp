@@ -34,7 +34,9 @@ struct PriceItem {
 struct CommodityInfo {
     string name;
     double currentPrice;
+    double previousPrice;
     double averagePrice;
+    double previousAverage;
     double readings[5];
     int readingCount;
     int nextReading;
@@ -47,6 +49,47 @@ int find_commodity(CommodityInfo commodities[], const string &name) {
         }
     }
     return -1;
+}
+
+const char *get_arrow(double current, double previous, bool has_previous) {
+    if (!has_previous) return "-";
+    if (current > previous) return "↑";
+    if (current < previous) return "↓";
+    return "-";
+}
+
+void show_dashboard(CommodityInfo commodities[]) {
+    printf("\033[1;1H\033[2J");
+
+    printf("+--------------+------------------+------------------+\n");
+    printf("| Commodity    | Price            | AvgPrice         |\n");
+    printf("+--------------+------------------+------------------+\n");
+
+    for (int i = 0; i < 11; i++) {
+        bool has_previous = (commodities[i].readingCount > 1);
+
+        const char *price_arrow = get_arrow(
+            commodities[i].currentPrice,
+            commodities[i].previousPrice,
+            has_previous
+        );
+
+        const char *average_arrow = get_arrow(
+            commodities[i].averagePrice,
+            commodities[i].previousAverage,
+            has_previous
+        );
+
+        printf("| %-12s | %7.2lf %-2s       | %7.2lf %-2s       |\n",
+               commodities[i].name.c_str(),
+               commodities[i].currentPrice,
+               price_arrow,
+               commodities[i].averagePrice,
+               average_arrow);
+    }
+
+    printf("+--------------+------------------+------------------+\n");
+    fflush(stdout);
 }
 
 int main(int argc, char *argv[]) {
@@ -119,7 +162,9 @@ int main(int argc, char *argv[]) {
     for (int i = 0; i < 11; i++) {
         commodities[i].name = names[i];
         commodities[i].currentPrice = 0.0;
+        commodities[i].previousPrice = 0.0;
         commodities[i].averagePrice = 0.0;
+        commodities[i].previousAverage = 0.0;
         commodities[i].readingCount = 0;
         commodities[i].nextReading = 0;
 
@@ -127,6 +172,8 @@ int main(int argc, char *argv[]) {
             commodities[i].readings[j] = 0.0;
         }
     }
+
+    show_dashboard(commodities);
 
     while (true) {
         sem_wait(full);
@@ -142,6 +189,9 @@ int main(int argc, char *argv[]) {
         if (index != -1) {
             CommodityInfo &c = commodities[index];
 
+            c.previousPrice = c.currentPrice;
+            c.previousAverage = c.averagePrice;
+
             c.currentPrice = item.price;
             c.readings[c.nextReading] = item.price;
             c.nextReading = (c.nextReading + 1) % 5;
@@ -156,8 +206,7 @@ int main(int argc, char *argv[]) {
             }
             c.averagePrice = total / c.readingCount;
 
-            printf("%-12s | Price: %7.2lf | Avg: %7.2lf\n",
-                   c.name.c_str(), c.currentPrice, c.averagePrice);
+            show_dashboard(commodities);
         }
     }
 
