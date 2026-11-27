@@ -83,4 +83,3 @@ COPPER      101.43 ↑     100.92 ↓
 - POSIX Semaphores
 - Linux
 - Makefile
-```
