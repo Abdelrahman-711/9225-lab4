@@ -1,8 +1,20 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <iostream>
+#include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <string>
+#include <random>
+#include <chrono>
+#include <thread>
+#include <ctime>
+
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <semaphore.h>
 
 using namespace std;
 
@@ -22,6 +34,19 @@ struct PriceItem {
     char name[11];
     double price;
 };
+
+void print_time() {
+    timespec now;
+    clock_gettime(CLOCK_REALTIME, &now);
+
+    tm local_time;
+    localtime_r(&now.tv_sec, &local_time);
+
+    char time_text[30];
+    strftime(time_text, sizeof(time_text), "%Y/%m/%d %H:%M:%S", &local_time);
+
+    fprintf(stderr, "[%s.%03ld]", time_text, now.tv_nsec / 1000000);
+}
 
 bool valid_commodity(const string &name) {
     const char *names[] = {
@@ -59,6 +84,78 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    cout << "Producer ready: " << commodity << " mean=" << mean << "\n";
+    int fd = shm_open(SHM_NAME, O_RDWR, 0666);
+    if (fd == -1) {
+        perror("shm_open");
+        cerr << "Start the consumer first, and use the same buffer size.\n";
+        return 1;
+    }
+
+    size_t memory_size = sizeof(SharedData) + n * sizeof(PriceItem);
+
+    void *memory = mmap(NULL, memory_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (memory == MAP_FAILED) {
+        perror("mmap");
+        close(fd);
+        return 1;
+    }
+
+    SharedData *shared = (SharedData *)memory;
+    PriceItem *buffer = (PriceItem *)((char *)memory + sizeof(SharedData));
+
+    if (shared->size != n) {
+        cerr << "Buffer size does not match the consumer.\n";
+        munmap(memory, memory_size);
+        close(fd);
+        return 1;
+    }
+
+    sem_t *mutex = sem_open(MUTEX_NAME, 0);
+    sem_t *empty = sem_open(EMPTY_NAME, 0);
+    sem_t *full = sem_open(FULL_NAME, 0);
+
+    if (mutex == SEM_FAILED || empty == SEM_FAILED || full == SEM_FAILED) {
+        perror("sem_open");
+        if (mutex != SEM_FAILED) sem_close(mutex);
+        if (empty != SEM_FAILED) sem_close(empty);
+        if (full != SEM_FAILED) sem_close(full);
+        munmap(memory, memory_size);
+        close(fd);
+        return 1;
+    }
+
+    random_device rd;
+    mt19937 generator(rd());
+    normal_distribution<double> distribution(mean, stddev);
+
+    while (true) {
+        double price = distribution(generator);
+
+        print_time();
+        fprintf(stderr, " %s: generating a new value %.2lf\n", commodity.c_str(), price);
+
+        sem_wait(empty);
+
+        print_time();
+        fprintf(stderr, " %s: trying to get mutex on shared buffer\n", commodity.c_str());
+
+        sem_wait(mutex);
+
+        strcpy(buffer[shared->in].name, commodity.c_str());
+        buffer[shared->in].price = price;
+        shared->in = (shared->in + 1) % shared->size;
+
+        print_time();
+        fprintf(stderr, " %s: placing %.2lf on shared buffer\n", commodity.c_str(), price);
+
+        sem_post(mutex);
+        sem_post(full);
+
+        print_time();
+        fprintf(stderr, " %s: sleeping for %d ms\n", commodity.c_str(), interval);
+
+        this_thread::sleep_for(chrono::milliseconds(interval));
+    }
+
     return 0;
 }
