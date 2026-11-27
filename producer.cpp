@@ -9,6 +9,8 @@
 #include <chrono>
 #include <thread>
 #include <ctime>
+#include <cerrno>
+#include <csignal>
 
 #include <fcntl.h>
 #include <sys/mman.h>
@@ -18,6 +20,7 @@
 
 using namespace std;
 
+// has to match consumer.cpp
 const char *SHM_NAME = "/lab4_prices";
 const char *MUTEX_NAME = "/lab4_mutex";
 const char *EMPTY_NAME = "/lab4_empty";
@@ -27,13 +30,19 @@ struct SharedData {
     int in;
     int out;
     int size;
-    int reserved;
+    int reserved;   // padding for alignment
 };
 
 struct PriceItem {
     char name[11];
     double price;
 };
+
+volatile sig_atomic_t keepRunning = 1;
+
+void stop_program(int) {
+    keepRunning = 0;
+}
 
 void print_time() {
     timespec now;
@@ -124,22 +133,39 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    // let ctrl+c break out of sem_wait cleanly
+    struct sigaction action;
+    action.sa_handler = stop_program;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGTERM, &action, NULL);
+
     random_device rd;
     mt19937 generator(rd());
     normal_distribution<double> distribution(mean, stddev);
 
-    while (true) {
+    while (keepRunning) {
         double price = distribution(generator);
 
         print_time();
         fprintf(stderr, " %s: generating a new value %.2lf\n", commodity.c_str(), price);
 
-        sem_wait(empty);
+        if (sem_wait(empty) == -1) {
+            if (errno == EINTR) continue;
+            perror("sem_wait empty");
+            break;
+        }
 
         print_time();
         fprintf(stderr, " %s: trying to get mutex on shared buffer\n", commodity.c_str());
 
-        sem_wait(mutex);
+        if (sem_wait(mutex) == -1) {
+            sem_post(empty);   // give the slot back if grabbing the lock failed
+            if (errno == EINTR) continue;
+            perror("sem_wait mutex");
+            break;
+        }
 
         strcpy(buffer[shared->in].name, commodity.c_str());
         buffer[shared->in].price = price;
@@ -156,6 +182,12 @@ int main(int argc, char *argv[]) {
 
         this_thread::sleep_for(chrono::milliseconds(interval));
     }
+
+    sem_close(mutex);
+    sem_close(empty);
+    sem_close(full);
+    munmap(memory, memory_size);
+    close(fd);
 
     return 0;
 }
