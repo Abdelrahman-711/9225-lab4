@@ -31,6 +31,7 @@ struct SharedData {
     int out;
     int size;
     int reserved;   // padding for alignment
+    int producer_count;
 };
 
 struct PriceItem {
@@ -133,6 +134,33 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    if (sem_wait(mutex) == -1) {
+        perror("sem_wait mutex");
+        sem_close(mutex);
+        sem_close(empty);
+        sem_close(full);
+        munmap(memory, memory_size);
+        close(fd);
+        return 1;
+    }
+
+    if (shared->producer_count >= 20) {
+        sem_post(mutex);
+
+        cerr << "Maximum number of producers reached (20).\n";
+
+        sem_close(mutex);
+        sem_close(empty);
+        sem_close(full);
+        munmap(memory, memory_size);
+        close(fd);
+        return 1;
+    }
+
+    shared->producer_count++;
+
+    sem_post(mutex);
+
     // let ctrl+c break out of sem_wait cleanly
     struct sigaction action;
     action.sa_handler = stop_program;
@@ -161,7 +189,7 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, " %s: trying to get mutex on shared buffer\n", commodity.c_str());
 
         if (sem_wait(mutex) == -1) {
-            sem_post(empty);   // give the slot back if grabbing the lock failed
+            sem_post(empty);
             if (errno == EINTR) continue;
             perror("sem_wait mutex");
             break;
@@ -181,6 +209,11 @@ int main(int argc, char *argv[]) {
         fprintf(stderr, " %s: sleeping for %d ms\n", commodity.c_str(), interval);
 
         this_thread::sleep_for(chrono::milliseconds(interval));
+    }
+
+    if (sem_wait(mutex) == 0) {
+        shared->producer_count--;
+        sem_post(mutex);
     }
 
     sem_close(mutex);

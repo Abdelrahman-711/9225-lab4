@@ -27,6 +27,7 @@ struct SharedData {
     int out;
     int size;
     int reserved;
+    int producer_count;
 };
 
 struct PriceItem {
@@ -150,6 +151,7 @@ int main(int argc, char *argv[]) {
     shared->out = 0;
     shared->size = n;
     shared->reserved = 0;
+    shared->producer_count = 0;
 
     sem_t *mutex = sem_open(MUTEX_NAME, O_CREAT | O_EXCL, 0666, 1);
     sem_t *empty = sem_open(EMPTY_NAME, O_CREAT | O_EXCL, 0666, n);
